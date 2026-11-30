@@ -1,0 +1,38 @@
+[tools]
+bun = "1.4.5"
+biome = "2.6.9"
+
+[tasks.fmt]
+description = "Format sources using EditorConfig"
+run = "biome format --write ."
+
+[tasks."fmt:check"]
+description = "Check source formatting without writing"
+run = "biome format ."
+
+[tasks.lint]
+description = "Lint sources with Biome"
+run = "biome lint --error-on-warnings ."
+
+[tasks.install]
+description = "Install the locked scanner dependencies"
+dir = "automation/dependabot"
+run = "bun install --frozen-lockfile --ignore-scripts"
+
+[tasks.test]
+description = "Run the Dependabot policy tests"
+depends = ["install"]
+dir = "automation/dependabot"
+run = "bun test"
+
+[tasks.typecheck]
+description = "Type-check the scanner and tests"
+depends = ["install"]
+dir = "automation/dependabot"
+run = "bun run tsc --noEmit"
+
+[tasks.build]
+description = "Test and bundle the scanner for Node.js"
+depends = ["fmt:check", "lint", "typecheck", "test"]
+dir = "automation/dependabot"
+run = "bun build ./scan.ts --target=node --format=cjs --minify --sourcemap=inline --outfile=../../dist/automations/index.js"

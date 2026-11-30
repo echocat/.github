@@ -1,0 +1,51 @@
+name: "Release"
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: "Release"
+    # A bundle-only commit published below does not need another release.
+    if: github.actor != 'echocat-bot[bot]' || github.event.head_commit.message != 'Build automations bundle'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install MISE"
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+
+      - name: "Build"
+        run: mise run build
+
+      - name: "Check for bundle changes"
+        id: bundle
+        run: |
+          bundle=dist/automations/index.js
+          git add -- "$bundle"
+          changed_file=$(git diff --cached --name-only -- "$bundle")
+          echo "file=$changed_file" >> "$GITHUB_OUTPUT"
+
+      - name: "Get publish token"
+        id: publish-token
+        if: steps.bundle.outputs.file == 'dist/automations/index.js'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          client-id: Iv23libH9uwZkqbt3xir
+          private-key: ${{ secrets.ECHOCAT_BOT_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: "Publish changed bundle to main"
+        if: steps.bundle.outputs.file == 'dist/automations/index.js'
+        env:
+          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
+        run: |
+          git -c user.name='echocat-bot[bot]' -c user.email='echocat-bot[bot]@users.noreply.github.com' commit --only -m 'Build automations bundle' -- dist/automations/index.js
+          git -c 'credential.https://github.com.helper=!gh auth git-credential' push origin HEAD:main
