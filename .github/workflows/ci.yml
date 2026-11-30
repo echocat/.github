@@ -1,0 +1,27 @@
+name: "Continues Integration"
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: "Continues Integration"
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: "Install MISE"
+        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+
+      - name: "Build"
+        run: mise run build
