@@ -30,6 +30,8 @@ type RepositoryPolicy = {
 };
 
 export const dependabotId = 49699333;
+// Exact, lowercase owner/repo names whose updates require human review.
+const excludedRepositories = new Set(['echocat/.github']);
 export type LogLevel = 'INFO' | 'WARNING' | 'SUCCESS' | 'ERROR';
 const allowed = new Set([
     'version-update:semver-minor',
@@ -139,6 +141,13 @@ export async function review(
     number: number,
     report: (text: string, level?: LogLevel) => void,
 ) {
+    if (
+        excludedRepositories.has(`${target.owner}/${target.repo}`.toLowerCase())
+    ) {
+        return report(
+            'skip: repository excluded from automated review and merge',
+        );
+    }
     const params = { ...target, pull_number: number };
     const getPR = async () => (await api.rest.pulls.get(params)).data;
     const pr = await getPR();

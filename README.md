@@ -9,6 +9,11 @@ Every 15 minutes the [review workflow](.github/workflows/dependabot-review.yml)
 scans open PRs in the repositories accessible to `echocat-bot`. No workflow or
 secret is needed in the target repositories.
 
+- **Excluded repositories:** Dependabot PRs in `echocat/.github` are left for
+  human review and merge. To exclude another repository, add its lowercase
+  `owner/repo` name to `excludedRepositories` in [the review policy](automation/dependabot/review.ts).
+  All other repositories follow the rules below without individual registration.
+
 - **Approve:** A non-draft Dependabot PR qualifies only if all its commits are
   verified Dependabot commits and every dependency in their metadata is a minor
   or patch update. One major or unknown update in a group leaves the whole PR

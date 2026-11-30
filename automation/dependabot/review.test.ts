@@ -33,6 +33,23 @@ function commit(...types: string[]) {
 const minor = 'version-update:semver-minor',
     patch = 'version-update:semver-patch';
 
+test('excluded repository is skipped before reading the PR or requesting write access', async () => {
+    const api = new Octokit({
+        request: { fetch: () => assert.fail('unexpected API request') },
+    });
+    const messages: string[] = [];
+    await review(
+        api,
+        async () => assert.fail('unexpected write access'),
+        { owner: 'echocat', repo: '.GitHub' },
+        1,
+        (msg) => messages.push(msg),
+    );
+    assert.deepEqual(messages, [
+        'skip: repository excluded from automated review and merge',
+    ]);
+});
+
 test('every dependency of every verified commit must qualify', () => {
     assert.equal(commitDecision(pr, [commit(minor, patch)]), null);
     for (const c of [
