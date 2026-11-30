@@ -1,0 +1,14 @@
+{
+  "name": "echocat-bot",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@octokit/auth-app": "^8.0.0",
+    "@octokit/rest": "^22.0.0",
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

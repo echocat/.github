@@ -1,0 +1,36 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: bun
+    directory: "/bot"
+    schedule:
+      interval: weekly
+    groups:
+      octokit:
+        patterns:
+          - "octokit"
+          - "@octokit/*"
+      bun-node:
+        patterns:
+          - "bun"
+          - "@oven/bun-*"
+          - "@types/bun"
+          - "bun-types"
+          - "node"
+          - "@types/node"
+          - "undici-types"
+      typescript:
+        patterns:
+          - "typescript"
+          - "@typescript/*"
+      wrangler:
+        patterns:
+          - "wrangler"
+          - "@cloudflare/workers-*"
+          - "@cloudflare/workerd-*"
+          - "miniflare"
+          - "workerd"

@@ -1,0 +1,43 @@
+name = "bot"
+account_id = "76cbc9ff3d45b6d0e9963e41ddeb9b71"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[triggers]
+crons = ["0 */3 * * *"]
+
+[vars]
+APPLY = "false"
+
+[[queues.producers]]
+binding = "REVIEWS"
+queue = "bot-prs"
+
+[[queues.consumers]]
+queue = "bot-prs"
+max_batch_size = 1
+max_batch_timeout = 0
+max_concurrency = 1
+max_retries = 3
+retry_delay = 15
+dead_letter_queue = "bot-prs-failed"
+
+[observability]
+enabled = false
+head_sampling_rate = 1
+redact_query_string = false
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = false
+head_sampling_rate = 1
+persist = true
+
+[observability.issues]
+enabled = true

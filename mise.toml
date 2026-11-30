@@ -1,0 +1,91 @@
+[settings]
+npm.package_manager = "bun"
+
+[tools]
+bun = "1.4.5"
+biome = "2.6.9"
+wrangler = "4.169.1"
+
+[tool_alias]
+"npm:wrangler" = "wrangler"
+
+[tasks."cf:login"]
+description = "Log in to Cloudflare with Wrangler"
+dir = "bot"
+run = "wrangler login"
+
+[tasks."deploy"]
+depends = [
+  { task = "bot:deploy" }
+]
+
+[tasks."bot:deploy"]
+description = "Deploy the bot to Cloudflare Workers"
+depends = ["install"]
+dir = "bot"
+run = "wrangler deploy --minify --upload-source-maps"
+
+[tasks."serve"]
+depends = [
+  { task = "bot:serve" }
+]
+
+[tasks."bot:serve"]
+description = "Serves the bot locally"
+dir = "bot"
+run = "wrangler dev --port 8981"
+
+[tasks."tail"]
+depends = [
+  { task = "bot:tail" }
+]
+
+[tasks."bot:tail"]
+description = "Tail logs of the deployed bot"
+dir = "bot"
+run = "wrangler tail"
+
+[tasks.reconcile]
+description = "Queue a reconciliation scan on the deployed bot"
+dir = "bot"
+run = "bun enqueue-reconcile.ts"
+
+[tasks.format]
+description = "Format sources using EditorConfig"
+run = [
+  "biome format --write .",
+  "biome lint --fix ."
+]
+
+[tasks.lint]
+description = "Lint sources with Biome"
+run = [
+  "biome format .",
+  "biome lint --error-on-warnings .",
+  { task = "lint:typecheck" }
+]
+
+[tasks."lint:typecheck"]
+hide = true
+description = "Type-check the scanner and tests"
+dir = "bot"
+run = "bun run tsc --noEmit"
+
+[tasks."install"]
+description = "Install the locked scanner dependencies"
+dir = "bot"
+run = "bun install --frozen-lockfile --ignore-scripts"
+
+[tasks."test"]
+description = "Run the tests"
+depends = [
+  { task = "test:bot" },
+]
+
+[tasks."test:bot"]
+description = "Test the whole bot"
+dir = "bot"
+run = [
+  "wrangler deploy --dry-run --minify",
+  "bun test"
+]
