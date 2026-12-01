@@ -142,26 +142,34 @@ export async function mergePolicy(
     return { reason: 'no supported merge method' };
 }
 
-export async function review(
+type Decision =
+    | { action: 'skip' | 'wait'; message: string; level?: LogLevel }
+    | { action: 'approve'; sha: string }
+    | { action: 'merge'; sha: string; method: 'merge' | 'squash' | 'rebase' };
+
+async function evaluate(
     api: Client,
-    getWriter: (() => Promise<Client>) | null,
     target: Target,
     number: number,
-    report: (text: string, level?: LogLevel) => void,
     expectedHead?: string,
-) {
+): Promise<Decision> {
     if (
         excludedRepositories.has(`${target.owner}/${target.repo}`.toLowerCase())
     ) {
-        return report(
-            'skip: repository excluded from automated review and merge',
-        );
+        return {
+            action: 'skip',
+            message:
+                'skip: repository excluded from automated review and merge',
+        };
     }
     const params = { ...target, pull_number: number };
     const getPR = async () => (await api.rest.pulls.get(params)).data;
     const pr = await getPR();
     if (expectedHead && pr.head.sha !== expectedHead)
-        return report('skip: delivery is for a previous head');
+        return {
+            action: 'skip',
+            message: 'skip: delivery is for a previous head',
+        };
     const eligible = (p: Pull) =>
         p.state === 'open' &&
         p.draft === false &&
@@ -169,9 +177,11 @@ export async function review(
         p.base.repo?.full_name === `${target.owner}/${target.repo}` &&
         p.head.repo?.id === p.base.repo.id;
     if (!eligible(pr))
-        return report(
-            'skip: not an open, non-draft Dependabot PR from this repo',
-        );
+        return {
+            action: 'skip',
+            message:
+                'skip: not an open, non-draft Dependabot PR from this repo',
+        };
     const commits = await api.paginate(api.rest.pulls.listCommits, {
         ...params,
         per_page: 100,
@@ -181,7 +191,8 @@ export async function review(
         decision instanceof Map
             ? await lockfileDecision(api, target, pr, decision)
             : decision;
-    if (skip) return report(`skip: ${skip}`, 'WARNING');
+    if (skip)
+        return { action: 'skip', message: `skip: ${skip}`, level: 'WARNING' };
 
     const sha = pr.head.sha;
     const unchanged = (p: Pull) =>
@@ -194,34 +205,29 @@ export async function review(
         (r) => r.user?.login === 'echocat-bot[bot]' && r.commit_id === sha,
     );
     if (own.some((r) => r.state === 'DISMISSED'))
-        return report('skip: bot review dismissed on this commit');
+        return {
+            action: 'skip',
+            message: 'skip: bot review dismissed on this commit',
+        };
     if (!own.some((r) => r.state === 'APPROVED')) {
         if (!unchanged(await getPR()))
-            return report('skip: PR changed before approval');
-        if (getWriter) {
-            await (await getWriter()).rest.pulls.createReview({
-                ...params,
-                commit_id: sha,
-                event: 'APPROVE',
-            });
-        }
-        return report(
-            getWriter
-                ? 'approved'
-                : 'ready to approve; but skipped because APPLY = false',
-            getWriter ? 'SUCCESS' : 'INFO',
-        );
+            return {
+                action: 'skip',
+                message: 'skip: PR changed before approval',
+            };
+        return { action: 'approve', sha };
     }
 
-    report('already approved on this commit');
     const { method, reason } = await mergePolicy(api, target, pr.base.ref);
-    if (!method) return report(`no merge: ${reason}`);
+    if (!method) return { action: 'wait', message: `no merge: ${reason}` };
     const current = await getPR();
-    if (!unchanged(current)) return report('skip merge: PR changed');
+    if (!unchanged(current))
+        return { action: 'skip', message: 'skip merge: PR changed' };
     if (current.mergeable !== true || current.mergeable_state !== 'clean') {
-        return report(
-            `wait: merge status is ${current.mergeable_state ?? 'unknown'}`,
-        );
+        return {
+            action: 'wait',
+            message: `wait: merge status is ${current.mergeable_state ?? 'unknown'}`,
+        };
     }
     // A loose (non-strict) required check can be green even on a stale branch.
     const { data: comparison } =
@@ -231,7 +237,60 @@ export async function review(
             per_page: 1,
         });
     if (comparison.status !== 'ahead' || comparison.behind_by !== 0)
-        return report('wait: head is not ahead of the current base');
+        return {
+            action: 'wait',
+            message: 'wait: head is not ahead of the current base',
+        };
+    return { action: 'merge', sha, method };
+}
+
+export async function reviewStatus(
+    api: Client,
+    target: Target,
+    number: number,
+) {
+    const decision = await evaluate(api, target, number);
+    switch (decision.action) {
+        case 'skip':
+            return `**Approval:** No. **Merge:** No.\n\nReason: ${decision.message}`;
+        case 'approve':
+            return `**Approval:** Would approve \`${decision.sha}\`.\n\n**Merge:** Not yet. The bot checks merge eligibility on a later event once its approval is visible.`;
+        case 'wait':
+            return `**Approval:** Already approved on this commit.\n\n**Merge:** No. ${decision.message}`;
+        case 'merge':
+            return `**Approval:** Already approved on \`${decision.sha}\`.\n\n**Merge:** Would merge (${decision.method}).`;
+    }
+}
+
+export async function review(
+    api: Client,
+    getWriter: (() => Promise<Client>) | null,
+    target: Target,
+    number: number,
+    report: (text: string, level?: LogLevel) => void,
+    expectedHead?: string,
+) {
+    const decision = await evaluate(api, target, number, expectedHead);
+    const params = { ...target, pull_number: number };
+    if (decision.action === 'skip')
+        return report(decision.message, decision.level);
+    if (decision.action === 'approve') {
+        if (getWriter)
+            await (await getWriter()).rest.pulls.createReview({
+                ...params,
+                commit_id: decision.sha,
+                event: 'APPROVE',
+            });
+        return report(
+            getWriter
+                ? 'approved'
+                : 'ready to approve; but skipped because APPLY = false',
+            getWriter ? 'SUCCESS' : 'INFO',
+        );
+    }
+    report('already approved on this commit');
+    if (decision.action !== 'merge') return report(decision.message);
+    const { method, sha } = decision;
     if (!getWriter)
         return report(
             `ready to merge (${method}); but skipped because APPLY = false`,

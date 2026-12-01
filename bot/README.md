@@ -20,6 +20,16 @@ To start the same scan immediately, run `mise run reconcile` from the repository
 root with a Wrangler login (`mise run cf:login`) or `CLOUDFLARE_API_TOKEN` with
 Queues Write access. It enqueues one message; the deployed Worker's `APPLY` setting applies.
 
+To recheck just one PR, post `@echocat-bot reconcile` as a new, standalone
+comment in the PR conversation. The author needs write access to the repository.
+The bot evaluates the current head using its usual rules, then reacts to the
+comment with 👍, including for skips and dry runs. The reaction acknowledges the
+evaluation, not approval of the PR.
+
+Post `@echocat-bot status` as a standalone PR comment to get a new comment
+explaining whether the bot would approve or merge the current PR and why.
+It requires the same write access and only reports the decision, even in live mode.
+
 - **Excluded repositories:** Dependabot PRs in `echocat/.github` are left for
   human review and merge. To exclude another repository, add its lowercase
   `owner/repo` name to `excludedRepositories` in [the review policy](review.ts).
@@ -67,7 +77,7 @@ Queues Write access. It enqueues one message; the deployed Worker's `APPLY` sett
    Keep both PEMs out of git. Monitor [Queues usage and Free limits](https://developers.cloudflare.com/queues/platform/pricing/).
 3. In the GitHub App settings activate webhooks, set the URL to the deployed
    `https://<worker-host>/github` and enter the same webhook secret. Subscribe to
-   **Pull request**, **Pull request review**, **Check run**, **Check suite**, **Workflow run**, and **Status**.
+   **Issue comment**, **Pull request**, **Pull request review**, **Check run**, **Check suite**, **Workflow run**, and **Status**.
    Check **Recent deliveries** for a successful ping, then run `mise x -- wrangler tail` in `bot/` while a
    qualifying PR is updated. With `APPLY = "false"` (the default), an unapproved
    head reports `ready to approve; but skipped because APPLY = false` and stops.

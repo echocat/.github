@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { test } from 'bun:test';
+import { Octokit } from '@octokit/rest';
 import { dependabotId } from './review';
-import worker, { type Job } from './worker';
+import worker, { processComment, type ReviewJob } from './worker';
 
 const payload = {
     repository: { owner: { login: 'echocat' }, name: 'example', id: 123 },
@@ -15,7 +16,7 @@ const payload = {
     },
 };
 async function deliver(event: string, data: object, secret = 'test-secret') {
-    const jobs: Job[] = [];
+    const jobs: ReviewJob[] = [];
     const body = JSON.stringify(data);
     const signature = createHmac('sha256', secret).update(body).digest('hex');
     const result = await worker.fetch(
@@ -39,6 +40,125 @@ async function deliver(event: string, data: object, secret = 'test-secret') {
     );
     return { status: result.status, jobs };
 }
+
+test('only a new standalone PR command queues a review and acknowledges the evaluated comment', async () => {
+    const data = {
+        repository: payload.repository,
+        installation: payload.installation,
+        action: 'created',
+        issue: { number: 42, pull_request: {} },
+        comment: {
+            id: 77,
+            body: '@echocat-bot reconcile',
+            user: { login: 'alice' },
+        },
+    };
+    for (const changes of [
+        { action: 'edited' },
+        { issue: { number: 42 } },
+        { comment: { ...data.comment, body: '> @echocat-bot reconcile' } },
+    ]) {
+        assert.deepEqual(
+            await deliver('issue_comment', { ...data, ...changes }),
+            { status: 204, jobs: [] },
+        );
+    }
+    const { jobs, status } = await deliver('issue_comment', data);
+    assert.equal(status, 202);
+    const job = jobs[0];
+    assert.ok(job && 'commentId' in job);
+    let permission = 'read';
+    let fail = false;
+    const events: string[] = [];
+    const api = new Octokit({
+        request: {
+            fetch: async (url: string, init: RequestInit) => {
+                const path = new URL(url).pathname;
+                if (path.endsWith('/collaborators/alice/permission'))
+                    return Response.json({ permission });
+                if (path.endsWith('/pulls/42')) {
+                    if (fail) throw new Error('failed to fetch PR');
+                    return Response.json({
+                        head: { sha: 'current' },
+                        state: 'closed',
+                    });
+                }
+                assert.equal(
+                    path,
+                    '/repos/echocat/example/issues/comments/77/reactions',
+                );
+                assert.equal(init.method, 'POST');
+                assert.deepEqual(JSON.parse(String(init.body)), {
+                    content: '+1',
+                });
+                events.push('reaction');
+                return Response.json({});
+            },
+        },
+    });
+    const run = () =>
+        processComment(
+            job,
+            api,
+            null,
+            async () => api,
+            (msg) => events.push(msg),
+        );
+    await run();
+    assert.deepEqual(events.splice(0), [
+        'ignored: reconcile command requires write access',
+    ]);
+    permission = 'write';
+    await run();
+    assert.deepEqual(events.splice(0), [
+        'skip: not an open, non-draft Dependabot PR from this repo',
+        'reaction',
+    ]);
+    fail = true;
+    await assert.rejects(run);
+    assert.deepEqual(events, []);
+});
+
+test('status posts one comment to the requested PR, even with live writes enabled', async () => {
+    const result = await deliver('issue_comment', {
+        ...payload,
+        action: 'created',
+        issue: { number: 42, pull_request: {} },
+        comment: {
+            id: 77,
+            body: '@echocat-bot status',
+            user: { login: 'alice' },
+        },
+    });
+    const job = result.jobs[0];
+    assert.ok(job && 'commentId' in job && job.command === 'status');
+    const replies: string[] = [];
+    const api = new Octokit({
+        request: {
+            fetch: async (url: string, init: RequestInit) => {
+                const path = new URL(url).pathname;
+                if (path.endsWith('/collaborators/alice/permission'))
+                    return Response.json({ permission: 'write' });
+                if (path.endsWith('/pulls/42'))
+                    return Response.json({ state: 'closed' });
+                assert.equal(path, '/repos/echocat/example/issues/42/comments');
+                assert.equal(init.method, 'POST');
+                replies.push(JSON.parse(String(init.body)).body);
+                return Response.json({});
+            },
+        },
+    });
+    await processComment(
+        job,
+        api,
+        async () => assert.fail('requested a review writer'),
+        async () => api,
+        () => {},
+    );
+    assert.equal(replies.length, 1);
+    assert.match(replies[0], /Approval:.*No.*Merge:.*No/s);
+    assert.match(replies[0], /not an open, non-draft Dependabot PR/);
+});
 
 test('only a completed workflow triggers a lookup for its exact head', async () => {
     const data = {

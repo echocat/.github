@@ -1,7 +1,7 @@
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { type ScanPage, scanPage } from './reconcile';
-import { dependabotId, type LogLevel, review } from './review';
+import { dependabotId, type LogLevel, review, reviewStatus } from './review';
 
 type Delivery = {
     action?: string;
@@ -13,6 +13,8 @@ type Delivery = {
         disabled: boolean;
     };
     installation?: { id: number };
+    issue?: { number: number; pull_request?: object };
+    comment?: { id: number; body: string; user: { login: string } };
     pull_request?: {
         number: number;
         user: { id: number };
@@ -33,11 +35,18 @@ export type Job = {
     sha: string;
     number?: number;
 };
+type CommentJob = Omit<Job, 'sha' | 'number'> & {
+    number: number;
+    commentId: number;
+    requester: string;
+    command?: 'reconcile' | 'status'; // Older queued commands are reconcile requests.
+};
+export type ReviewJob = Job | CommentJob;
 type Env = {
     APP_PRIVATE_KEY: string;
     WEBHOOK_SECRET: string;
     APPLY?: string;
-    REVIEWS: { send(job: Job): Promise<void> };
+    REVIEWS: { send(job: ReviewJob): Promise<void> };
 };
 
 function githubUrl(owner?: string, repo?: string, number?: number) {
@@ -45,11 +54,12 @@ function githubUrl(owner?: string, repo?: string, number?: number) {
         return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${number ? `/pull/${number}` : ''}`;
 }
 
-function handler(job: Job) {
+function handler(job: ReviewJob) {
+    if ('commentId' in job) return `comment-${job.command ?? 'reconcile'}`;
     return job.number ? 'dependabot-pr-review' : 'dependabot-commit-lookup';
 }
 
-function jobFor(event: string | null, d: Delivery): Job | string {
+function jobFor(event: string | null, d: Delivery): ReviewJob | string {
     const r = d.repository;
     if (
         !r?.owner.login ||
@@ -67,6 +77,27 @@ function jobFor(event: string | null, d: Delivery): Job | string {
     };
     let sha: string | undefined;
     switch (event) {
+        case 'issue_comment': {
+            const body = d.comment?.body.trim();
+            if (
+                d.action !== 'created' ||
+                !d.issue?.pull_request ||
+                !d.issue.number ||
+                !d.comment?.id ||
+                !d.comment.user.login ||
+                (body !== '@echocat-bot reconcile' &&
+                    body !== '@echocat-bot status')
+            )
+                return 'not a new PR bot command';
+            return {
+                ...job,
+                number: d.issue.number,
+                commentId: d.comment.id,
+                requester: d.comment.user.login,
+                command:
+                    body === '@echocat-bot status' ? 'status' : 'reconcile',
+            };
+        }
         case 'pull_request':
         case 'pull_request_review': {
             const actions =
@@ -138,7 +169,8 @@ async function webhook(request: Request, env: Env) {
         url: githubUrl(
             data.repository?.owner.login,
             data.repository?.name,
-            data.pull_request?.number,
+            data.pull_request?.number ??
+                (data.issue?.pull_request ? data.issue.number : undefined),
         ),
     };
     if (event === 'ping') {
@@ -244,44 +276,91 @@ async function consumePage(task: ScanPage, env: ScanEnv) {
     }
 }
 
-async function consume(job: Job, env: Env) {
+export async function processComment(
+    job: CommentJob,
+    reader: Client,
+    writer: (() => Promise<Client>) | null,
+    commentClient: () => Promise<Client>,
+    report: Parameters<typeof review>[4],
+) {
+    const target = { owner: job.owner, repo: job.repo };
+    const { data } = await reader.rest.repos.getCollaboratorPermissionLevel({
+        ...target,
+        username: job.requester,
+    });
+    if (!['admin', 'maintain', 'write'].includes(data.permission))
+        return report(
+            `ignored: ${job.command ?? 'reconcile'} command requires write access`,
+        );
+    if (job.command === 'status') {
+        const status = await reviewStatus(reader, target, job.number);
+        await (await commentClient()).rest.issues.createComment({
+            ...target,
+            issue_number: job.number,
+            body: `**Bot status** · [request](#issuecomment-${job.commentId})\n\n${status}${writer ? '' : '\n\nDry run: automatic approvals and merges are disabled (APPLY = false).'}`,
+        });
+        return report('posted PR status');
+    }
+    // Comment deliveries have no head SHA. Review fetches the current PR and pins its writes.
+    await review(reader, writer, target, job.number, report);
+    await (await commentClient()).rest.reactions.createForIssueComment({
+        ...target,
+        comment_id: job.commentId,
+        content: '+1',
+    });
+}
+
+async function consume(job: ReviewJob, env: Env) {
     const app = appClient(env);
-    const token = async (write: boolean) => {
+    const token = async (mode: 'read' | 'write' | 'reaction') => {
         const { data } = await app.rest.apps.createInstallationAccessToken({
             installation_id: job.installation,
             repository_ids: [job.repoId],
-            permissions: write
-                ? { contents: 'write', pull_requests: 'write' }
-                : {
-                      contents: 'read',
-                      pull_requests: 'read',
-                      administration: 'read',
-                  },
+            permissions:
+                mode === 'reaction'
+                    ? { pull_requests: 'write' }
+                    : mode === 'write'
+                      ? { contents: 'write', pull_requests: 'write' }
+                      : {
+                            contents: 'read',
+                            pull_requests: 'read',
+                            administration: 'read',
+                        },
         });
         return new Octokit({ log, auth: data.token });
     };
-    const reader = await token(false);
+    const reader = await token('read');
     let writer: Client | undefined;
     try {
-        await processJob(
-            job,
-            reader,
+        const getWriter =
             env.APPLY === 'true'
-                ? async () => (writer ??= await token(true))
-                : null,
-            (message, level = 'INFO', number) => {
-                const entry = {
-                    message,
-                    level,
-                    event: job.event ?? 'unknown',
-                    handler: number ? 'dependabot-pr-review' : handler(job),
-                    url: githubUrl(job.owner, job.repo, number ?? job.number),
-                };
-                if (level === 'WARNING') console.warn(entry);
-                else if (level === 'ERROR') console.error(entry);
-                else console.info(entry);
-            },
-        );
+                ? async () => (writer ??= await token('write'))
+                : null;
+        const report: Parameters<typeof processJob>[3] = (
+            message,
+            level = 'INFO',
+            number,
+        ) => {
+            const entry = {
+                message,
+                level,
+                event: job.event ?? 'unknown',
+                handler: number ? 'dependabot-pr-review' : handler(job),
+                url: githubUrl(job.owner, job.repo, number ?? job.number),
+            };
+            if (level === 'WARNING') console.warn(entry);
+            else if (level === 'ERROR') console.error(entry);
+            else console.info(entry);
+        };
+        if ('commentId' in job)
+            await processComment(
+                job,
+                reader,
+                getWriter,
+                async () => (writer ??= await token('reaction')),
+                report,
+            );
+        else await processJob(job, reader, getWriter, report);
     } finally {
         try {
             if (writer) await writer.rest.apps.revokeInstallationAccessToken();
@@ -298,7 +377,10 @@ export default {
             { body: { scan: 'installations', page: 1 } },
         ]);
     },
-    async queue(batch: { messages: { body: ScanPage | Job }[] }, env: ScanEnv) {
+    async queue(
+        batch: { messages: { body: ScanPage | ReviewJob }[] },
+        env: ScanEnv,
+    ) {
         for (const message of batch.messages) {
             const job = message.body;
             try {
