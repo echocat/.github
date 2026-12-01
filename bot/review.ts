@@ -1,5 +1,6 @@
 import { parse } from 'yaml';
 import type { Octokit } from '@octokit/rest';
+import { lockfileDecision } from './lockfile';
 
 type Target = { owner: string; repo: string };
 type Client = InstanceType<typeof Octokit>;
@@ -49,6 +50,8 @@ export function commitDecision(
     ) {
         return 'incomplete commit list or changed head';
     }
+    const expected = new Map<string, string | undefined>();
+    let needsLockfile = false;
     for (const { author, committer, commit } of commits) {
         if (
             author?.id !== dependabotId ||
@@ -74,17 +77,22 @@ export function commitDecision(
         } catch {
             return 'invalid Dependabot metadata';
         }
-        if (
-            !Array.isArray(deps) ||
-            !deps.length ||
-            !deps.every(
-                (d) => d?.['dependency-name'] && allowed.has(d['update-type']),
-            )
-        ) {
+        if (!Array.isArray(deps) || !deps.length)
             return 'major or unclassified dependency update';
+        for (const d of deps) {
+            const name = d?.['dependency-name'];
+            if (typeof name !== 'string' || !name)
+                return 'missing dependency name';
+            if (Object.hasOwn(d, 'update-type')) {
+                if (!allowed.has(d['update-type']))
+                    return 'major or unclassified dependency update';
+            } else {
+                needsLockfile = true;
+            }
+            expected.set(name, d['dependency-version']);
         }
     }
-    return null;
+    return needsLockfile ? expected : null;
 }
 
 const repositoryPolicy = `query($owner:String!, $repo:String!, $ref:String!) {
@@ -168,7 +176,11 @@ export async function review(
         ...params,
         per_page: 100,
     });
-    const skip = commitDecision(pr, commits);
+    const decision = commitDecision(pr, commits);
+    const skip =
+        decision instanceof Map
+            ? await lockfileDecision(api, target, pr, decision)
+            : decision;
     if (skip) return report(`skip: ${skip}`, 'WARNING');
 
     const sha = pr.head.sha;

@@ -27,7 +27,11 @@ Queues Write access. It enqueues one message; the deployed Worker's `APPLY` sett
 
 - **Approve:** A non-draft Dependabot PR qualifies only if all its commits are
   verified Dependabot commits and every dependency in their metadata is a minor
-  or patch update. One major or unknown update in a group leaves the whole PR
+  or patch update. If signed metadata omits `update-type`, the bot compares the
+  npm v3 `package-lock.json` at the merge base and PR head. It accepts only a
+  single modified lockfile with stable patch/minor upgrades for the named packages
+  from the npm registry; other package fields must be unchanged.
+  One major or unverifiable update in a group leaves the whole PR
   for human review. The approval is tied to the inspected head commit. After
   approving, the bot stops processing that PR for this event. A subsequent
   review or CI event can trigger a merge check once the approval is visible.
