@@ -10,11 +10,19 @@ const name = config.queues.producers.find(
 )?.queue;
 if (!name) throw new Error('Missing REVIEWS queue in wrangler.toml');
 
-const auth = await $`wrangler auth token`.quiet().nothrow();
+const auth = await $`wrangler auth token --json`.quiet().nothrow();
 if (auth.exitCode !== 0 || !auth.text().trim())
     throw new Error('Cloudflare authentication failed. Run mise run cf:login.');
+let authObj = undefined;
+try {
+    authObj = JSON.parse(auth.text().trim());
+} catch {
+    throw new Error('Cannot parse output wrangler auth token --json');
+}
+if (!authObj || typeof authObj.token !== 'string')
+    throw new Error('Illegal output of wrangler auth token --json');
 const headers = {
-    Authorization: `Bearer ${auth.text().trim()}`,
+    Authorization: `Bearer ${authObj.token}`,
     'Content-Type': 'application/json',
 };
 const url = `https://api.cloudflare.com/client/v4/accounts/${config.account_id}/queues`;
