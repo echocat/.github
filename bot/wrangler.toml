@@ -8,7 +8,7 @@ compatibility_flags = ["nodejs_compat"]
 crons = ["0 */3 * * *"]
 
 [vars]
-APPLY = "false"
+APPLY = "true"
 
 [[queues.producers]]
 binding = "REVIEWS"
